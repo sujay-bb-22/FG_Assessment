@@ -3,5 +3,5 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  server: { proxy: { '/api': 'http://localhost:5000', '/health': 'http://localhost:5000' } },
+  server: { proxy: { '/api': process.env.API_PROXY_TARGET || 'http://localhost:5000', '/health': process.env.API_PROXY_TARGET || 'http://localhost:5000' } },
 });

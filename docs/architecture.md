@@ -1,28 +1,53 @@
-# Architecture
+# FlowGate architecture
 
-FlowGate is a modular monolith with one Node.js API process and a React/Vite client. The API owns authentication, endpoint configuration, gateway policy, persistence, and analytics; the client communicates with it over HTTP.
+FlowGate is a single-process modular monolith. The Express API owns identity, endpoint configuration, gateway execution, traffic policies, telemetry, and analytics. The React client communicates with versioned JSON APIs.
 
 ```mermaid
 flowchart LR
-  Browser[React dashboard] -->|HTTP /api| Express[Express API]
-  Express --> Auth[Authentication and authorization]
-  Express --> Features[Feature routes and services]
-  Features --> Mongo[(MongoDB)]
-  Features --> Policies[Gateway, rate limit, breaker]
-  Policies --> Upstream[Registered upstream only]
+  Browser[React dashboard] -->|Bearer JWT| API[Express API]
+  API --> Auth[Authentication and owner authorization]
+  API --> Endpoints[Endpoint management]
+  API --> Telemetry[Logs and analytics APIs]
+  Auth --> User[(User model)]
+  Endpoints --> Endpoint[(Endpoint model)]
+  API --> Gateway[Gateway request pipeline]
+  Gateway --> Key[Gateway key digest check]
+  Gateway --> Bucket[In-memory token bucket]
+  Gateway --> Breaker[In-memory circuit breaker]
+  Gateway --> Egress[DNS validation and pinned transport]
+  Egress --> Upstream[Registered upstream only]
+  Gateway --> Log[(RequestLog)]
+  Gateway --> Metric[(EndpointMetric)]
+  Telemetry --> Log
+  Telemetry --> Metric
 ```
 
-## Current component responsibilities
+## Backend modules
 
-- `server/src/index.js`: connects the database before listening and closes HTTP/database connections on shutdown.
-- `server/src/app.js`: security and request middleware, health endpoints, and common error/404 responses.
-- `server/src/config`: validated runtime settings, Pino logger, and Mongoose lifecycle.
-- `client/src`: React entry point and initial application shell.
+- `config`: Zod-validated runtime settings, root-relative dotenv loading, Pino logger, and MongoDB lifecycle.
+- `models`: `User`, `Endpoint`, `RequestLog`, and `EndpointMetric` Mongoose schemas and indexes.
+- `routes` and `controllers`: versioned HTTP interface; gateway-specific control flow is isolated from ordinary CRUD.
+- `services`: password/JWT operations, owner-scoped endpoint CRUD, telemetry persistence, analytics, token buckets, and breaker state.
+- `middleware`: bearer authentication, login attempt limiting, object-ID validation, request IDs, JSON parsing, and safe error formatting.
+- `security`: upstream URL/IP policy, relative path validation, and request/response header allowlists.
+- `gateway`: core HTTP(S) transport, validated DNS address pinning, timeouts, and response-size enforcement.
+- `client/src`: in-memory auth context, shared Axios client, protected routes, dashboard layout, and feature pages.
 
-## Request lifecycle
+## Startup and request lifecycle
 
-The foundation currently handles CORS/security headers, request logging, JSON parsing, and health routes. The intended gateway lifecycle is request ID, endpoint/key lookup, method/path validation, rate limit, breaker admission, upstream destination checks, forwarding, safe response, and telemetry persistence.
+The server resolves `.env` relative to `server/src/config/env.js`, validates the required URI and JWT secret, then connects to MongoDB with a bounded selection timeout before opening the HTTP port. A request gets a generated UUID and response header. Logging omits headers, bodies, and query strings.
 
-## Data and scaling
+For gateway calls, FlowGate looks up the registered endpoint, checks its key digest and enabled state, validates path/method, checks the token bucket and breaker, resolves every current DNS answer, rejects restricted addresses, pins a checked address, and performs an HTTP(S) request to the stored base URL. It does not follow redirects. The response is limited and forwarded with an allowlist of headers. Sanitized request metadata and the endpoint’s UTC-minute metric are persisted.
 
-MongoDB is the durable source for administrators, endpoint configuration, request logs, and analytics. The initial rate limiter and circuit breaker will use process memory. Their state resets on restart and is not shared across API instances; multi-instance enforcement requires shared state such as Redis.
+## Data model and retention
+
+- `User`: normalized unique email and bcrypt password digest. Password data is excluded from JSON.
+- `Endpoint`: owner, base URL, allowlisted methods, SHA-256 gateway-key digest, rate/breaker settings, and enabled state.
+- `RequestLog`: owner/endpoint/request IDs, method, query-free relative path, status, duration, outcome, safe error code, timestamp, and 30-day TTL.
+- `EndpointMetric`: unique endpoint/minute record with request/success/error totals, duration sum/min/max, and 180-day TTL. Updates use MongoDB update-pipeline arithmetic; no p95 is claimed.
+
+Endpoint deletion removes its logs and minute metrics and evicts its local policy state. Telemetry write failures are logged with a request ID and do not replace the gateway response.
+
+## Scaling limits
+
+The MVP uses process memory for token buckets, circuit breakers, and login attempt counters. Restarts reset those maps; multiple API processes would enforce independent limits and breaker state. Use a single backend instance. Shared state such as Redis would be required before horizontal scaling. MongoDB remains the durable store for users, endpoints, request logs, and endpoint metrics.

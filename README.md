@@ -1,46 +1,91 @@
 # FlowGate
 
-FlowGate is a modular API traffic management platform. It will let administrators register upstream APIs, route traffic through a controlled gateway, apply rate limits and circuit breakers, and inspect request activity.
+FlowGate is a modular API gateway and traffic-management dashboard. Administrators can register upstream services, issue one-time gateway keys, route requests through FlowGate, apply rate limits and circuit breakers, and inspect persisted request activity and analytics.
 
-## Project status
+## Implemented features
 
-The repository currently contains the Phase 1 foundation: Express/Vite development setup, validated server configuration, structured logging, MongoDB connection lifecycle, liveness/readiness endpoints, and a React application shell. Authentication, gateway routing, persistence models, and dashboard features are planned next and are not yet implemented.
+- Administrator registration and login with bcrypt password hashing, short-lived JWTs, and login attempt limits.
+- Owner-scoped endpoint management, enable/disable controls, gateway-key rotation, and safe one-time key display.
+- HTTPS-only production upstreams with DNS/IP checks on every request, pinned egress addresses, no redirects, traversal protection, request/response size caps, timeouts, and header allowlists.
+- Per-endpoint in-memory token buckets and circuit breakers.
+- Sanitized gateway request logs with 30-day TTL retention and atomic UTC-minute endpoint metrics with 180-day retention.
+- Database-backed overview, endpoint analytics, endpoint health, and request-log filtering/pagination.
+- Responsive React dashboard with login/registration, overview, endpoints, endpoint detail/edit, request logs, analytics, health, and account settings.
 
-## Stack
+## Architecture and stack
 
-- Backend: Node.js ES modules, Express, MongoDB/Mongoose, Zod, Pino
-- Frontend: React, Vite, React Router, TanStack Query, Axios, Recharts, Lucide
-- Tests: Node.js built-in test runner, with Supertest available for HTTP integration tests
+FlowGate is a single Node.js/Express modular monolith backed by MongoDB/Mongoose. Feature code is separated into routes, validators, middleware, services, models, gateway transport, and security policy modules. The React/Vite client uses React Router, TanStack Query, Axios, Recharts, and Lucide React. See [docs/architecture.md](docs/architecture.md) and [docs/api.md](docs/api.md).
 
-## Local setup
+## Prerequisites
 
-1. Install dependencies with `npm install` at the repository root and in `client` and `server` if needed.
-2. Copy `server/.env.example` to `.env` in the repository root. Set a private `JWT_SECRET` of at least 32 characters and a reachable MongoDB URI.
-3. Run `npm run dev` from the root. The API listens on port 5000 and Vite on port 5173.
-4. Check `http://localhost:5000/health/live` and `/health/ready`.
+- Node.js 20.19+ or 22.12+ (developed and verified with Node.js 24.14.1)
+- npm 10+
+- A reachable MongoDB instance; local MongoDB or MongoDB Atlas
 
-Run `npm test` and `npm run build` from the root.
+## Install and configure (Windows PowerShell)
 
-## Environment
+From the repository root:
 
-See [server/.env.example](server/.env.example). The API validates configuration at startup. Keep real `.env` files out of Git. `CLIENT_ORIGIN` controls the allowed browser origin.
+```powershell
+npm install
+npm install --prefix server
+npm install --prefix client
+Copy-Item server\.env.example .env
+notepad .env
+```
 
-## Architecture
+Set `MONGODB_URI` to a reachable database, replace the placeholder `JWT_SECRET` with a private random value, and keep the `.env` file out of Git. Generate a suitable secret with:
 
-The server entry point owns startup and graceful shutdown. The Express app composes middleware and routes; config modules own environment, logging, and database setup. Feature modules will add routes, controllers, services, validators, models, and gateway policy separately. The client uses React Query for server state and a shared API client will be introduced with authentication.
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
 
-## Security and limitations
+The server resolves `.env` from the repository root regardless of whether it starts through the root scripts or directly from `server`. The checked-in example is a template; its JWT placeholder is intentionally rejected by configuration validation.
 
-The current batch establishes security headers, an explicit CORS origin, bounded JSON parsing, redacted structured logs, and environment-based secrets. The gateway is not implemented yet. Rate-limiter and circuit-breaker state are intended to be process-local for the single-instance MVP; restart resets that state and multiple instances will require a shared store such as Redis.
+For a local MongoDB service, use `mongodb://127.0.0.1:27017/flowgate`. For Atlas, use the URI provided by your Atlas project and restrict its network access appropriately.
 
-## Planned implementation sequence
+## Run locally
 
-1. Foundation (current): app bootstrap, environment validation, database lifecycle, health, frontend shell.
-2. Authentication: administrator model, registration/login, password hashing, JWT middleware, brute-force controls.
-3. Endpoint management: owner-scoped CRUD, validation, one-time gateway key display and rotation.
-4. Gateway core: request identification, path and DNS policy, safe transport, header filtering, timeouts.
-5. Traffic controls: token bucket and circuit-breaker state machines.
-6. Observability: sanitized request logs, retention, analytics APIs.
-7. Frontend: auth, endpoints, logs, analytics, health and breaker views.
-8. Integration/security: ownership, SSRF, gateway and end-to-end scenarios.
-9. Finalization: docs, deployment readiness, production verification.
+```powershell
+npm run dev
+```
+
+The dashboard runs at `http://localhost:5173/` and the API at `http://localhost:5000/`.
+
+Run either process independently:
+
+```powershell
+npm run dev --prefix server
+npm run dev --prefix client
+```
+
+The Vite proxy forwards `/api` and `/health` to `http://localhost:5000`. Set `API_PROXY_TARGET` to change the development proxy or `VITE_API_BASE_URL` at client build time to select a deployed API URL. The API allows the configured `CLIENT_ORIGIN` only.
+
+## API health
+
+- `GET /api/v1/health/live` reports process liveness.
+- `GET /api/v1/health/ready` returns HTTP 200 only while MongoDB is connected; otherwise it returns HTTP 503.
+
+The prior unversioned health paths remain as compatibility aliases.
+
+## Test and build
+
+```powershell
+npm test
+npm run build
+npm audit
+npm audit --prefix server
+npm audit --prefix client
+```
+
+The automated suite uses Node’s test runner and Supertest. It starts a temporary controlled HTTP upstream and runs a real database-backed end-to-end flow against a unique local test database when MongoDB is available. If MongoDB is unavailable, that end-to-end case is skipped and the database-independent tests still run. Its test database name is randomized and dropped when the workflow completes.
+
+## Security and operating limits
+
+Review [docs/security.md](docs/security.md) before exposing the API. Production upstream registrations must use HTTPS and resolve only to public unicast addresses. Gateway redirects are rejected. Raw gateway keys are never persisted; only SHA-256 digests are stored.
+
+Rate-limit, breaker, and login-attempt state is process-local. It resets after restart and is not shared across server instances. Run one API instance for this MVP. The browser keeps the JWT in memory, so users sign in again after a reload. FlowGate has not been deployed publicly and is not a multi-instance service.
+
+## Deployment readiness
+
+The client production build and environment-based server startup are prepared. Hosting accounts, production database credentials, final public origins, DNS/TLS, and production deployment verification still need to be supplied by the operator. See [docs/deployment.md](docs/deployment.md); no deployment is claimed here.
