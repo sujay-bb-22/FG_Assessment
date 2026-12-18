@@ -26,7 +26,9 @@ Keep backend variables out of Vite variables. Only `VITE_API_BASE_URL` is intend
 2. Set one backend instance; rate limiting, breaker, and login-attempt state is process-local.
 3. Configure the exact frontend origin in `CLIENT_ORIGIN` and build the client with its HTTPS API base URL.
 4. Run `npm test`, `npm run build`, and `npm audit` in root, server, and client package directories.
-5. Verify `/api/v1/health/live` and `/api/v1/health/ready` after deployment.
+5. Verify the backend liveness and readiness endpoints after deployment:
+   - `/api/v1/health/live` — confirms that the application process is running.
+   - `/api/v1/health/ready` — confirms that the application and its required dependencies are ready to serve requests.
 6. Run the controlled-upstream gateway workflow in a staging environment before enabling public traffic.
 
 No platform-specific deployment manifests are included because no hosting provider or account has been selected. Do not publish a public gateway endpoint until staging SSRF and deployment checks pass.
